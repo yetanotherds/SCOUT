@@ -1,0 +1,37 @@
+event_id,t0,trigger,epu_at_crossing,epu_peak_30d,threshold,baseline_vix,baseline_date,vix_peak_30d,t_spike,no_vix_event,resolution_date,duration_weeks,censored,vix_at_end,recovery_frac,manually_excluded,manual_exclusion_reason,incident
+0,2016-06-27,crossing,269.4,254.3,150.0,15.04,2016-05-23,23.85,2016-06-27,False,2016-07-04,1.0,False,14.77,1.0183,False,,Brexit referendum shock
+1,2016-11-14,crossing,222.8,336.7,150.0,13.29,2016-10-10,14.48,,True,,,True,,,False,,Trump election EPU (market rallied)
+2,2017-01-02,crossing,161.6,272.0,150.0,13.0,2016-11-28,14.04,,True,,,True,,,False,,Trump inauguration EPU noise
+3,2018-01-15,crossing,155.3,272.4,150.0,9.95,2017-12-11,37.32,2018-02-05,False,,12.0,True,15.93,0.6249,True,structural VIX spike (XIV ETF implosion); baseline anomaly,Volmageddon (VIX spike Feb 5)
+4,2018-12-31,crossing,166.7,259.2,150.0,20.0,2018-11-26,25.45,2018-12-31,False,2019-01-14,2.0,False,19.07,1.0488,False,,US-China trade war year-end
+5,2019-06-10,crossing,170.5,245.8,150.0,12.8,2019-05-06,16.28,2019-06-10,False,2019-07-08,4.0,False,13.28,0.9639,False,,China tariff escalation (25% on $200B)
+6,2019-08-26,crossing,276.8,268.0,150.0,13.28,2019-07-22,20.31,2019-08-26,False,2019-10-28,9.0,False,13.11,1.013,False,,China retaliation + further escalation
+7,2020-01-06,crossing,153.4,162.2,150.0,12.4,2019-12-02,18.84,2020-02-03,False,,12.0,True,35.93,0.3451,False,,Soleimani killing / pre-COVID anxiety
+8,2020-03-02,crossing,154.1,743.1,150.0,12.56,2020-01-27,82.69,2020-03-02,False,,12.0,True,28.16,0.446,False,,COVID-19 lockdowns
+9,2020-10-12,acceleration,363.1,452.2,150.0,14.56,2020-02-03,40.28,2020-10-12,False,,12.0,True,22.75,0.64,False,,US election anxiety + COVID second wave
+10,2020-12-28,acceleration,306.5,429.5,150.0,14.56,2020-02-03,37.21,2020-12-28,False,,12.0,True,20.95,0.695,False,,UK COVID variant + vaccine uncertainty
+11,2021-03-01,crossing,193.3,328.5,150.0,21.48,2021-02-22,28.57,2021-03-01,False,2021-03-15,2.0,False,20.69,1.0382,False,,Inflation / reflation fears
+12,2021-05-03,crossing,162.4,297.3,150.0,16.97,2021-04-26,27.59,,True,,,True,,,False,,Inflation fears (market priced in)
+13,2021-11-08,crossing,214.4,363.4,150.0,20.84,2021-10-04,31.12,2021-12-06,False,2021-12-13,1.0,False,19.9,1.0472,False,,Omicron variant
+14,2021-12-27,crossing,174.3,507.7,150.0,16.8,2021-11-22,31.96,2022-01-24,False,,12.0,True,22.7,0.7401,False,,Omicron wave + Fed pivot signals
+15,2022-02-28,crossing,155.9,396.7,150.0,17.91,2021-11-29,36.45,2022-02-28,False,,12.0,True,29.43,0.6086,False,,"Ukraine invasion (Feb 24, EPU lag 4d)"
+16,2022-05-23,crossing,154.6,189.5,150.0,21.35,2022-04-18,34.02,2022-05-23,False,2022-08-01,10.0,False,22.33,0.9563,False,,Rate hike fears / inflation peak
+17,2022-07-04,crossing,168.3,309.8,150.0,22.69,2022-04-25,27.54,,True,,,True,,,False,,Mid-rate-hike plateau (no new shock)
+18,2022-10-03,crossing,168.7,208.8,150.0,20.6,2022-08-29,33.63,2022-10-03,False,2022-11-28,8.0,False,20.5,1.0049,False,,Rate hike cycle peak
+19,2022-11-14,crossing,173.7,339.1,150.0,25.47,2022-09-05,25.0,,True,,,True,,,False,,Post-midterm EPU (market rallied)
+20,2023-01-02,crossing,180.0,386.4,150.0,25.47,2022-09-05,22.9,,True,,,True,,,False,,Debt ceiling noise
+21,2023-03-20,crossing,184.7,407.7,150.0,18.9,2023-02-13,24.15,2023-03-20,False,2023-04-03,2.0,False,18.7,1.011,False,,SVB banking crisis
+22,2023-05-01,crossing,176.5,435.0,150.0,19.82,2023-02-20,20.09,,True,,,True,,,False,,Debt ceiling resolution expected
+23,2023-06-26,crossing,153.9,260.2,150.0,19.82,2023-02-20,15.44,,True,,,True,,,False,,"Wagner mutiny (brief, contained)"
+24,2023-10-16,crossing,186.3,342.9,150.0,13.95,2023-09-11,21.71,2023-10-16,False,2023-11-13,4.0,False,14.45,0.9651,False,,"Gaza / Israel conflict (Oct 7, lag 9d)"
+25,2023-12-25,crossing,168.9,1026.4,150.0,14.38,2023-11-20,14.79,,True,,,True,,,False,,Holiday EPU noise
+26,2024-04-15,crossing,160.7,263.0,150.0,13.8,2024-03-11,19.23,2024-04-15,False,2024-05-06,3.0,False,13.49,1.0226,False,,Iran drone attack on Israel
+27,2024-07-08,crossing,204.9,376.8,150.0,12.36,2024-06-03,38.57,2024-07-22,False,,12.0,True,20.46,0.6039,False,,BOJ carry trade unwind (Jul 31 hike)
+28,2024-08-19,crossing,165.3,601.3,150.0,12.46,2024-07-15,22.38,2024-08-26,False,,12.0,True,15.58,0.7997,False,,Carry trade aftermath
+29,2024-11-04,crossing,185.4,484.6,150.0,16.56,2024-09-30,21.98,2024-11-04,False,2024-11-11,1.0,False,14.97,1.1062,False,,US presidential election
+30,2025-01-13,acceleration,301.8,614.0,150.0,16.96,2024-10-07,19.19,,True,,,True,,,False,,Tariff threats (market shrugged)
+31,2025-03-10,acceleration,560.6,975.6,150.0,16.96,2024-10-07,52.33,2025-03-10,False,,12.0,True,18.57,0.9133,False,,Liberation Day tariffs (Apr 2 VIX peak 52)
+32,2025-12-15,acceleration,443.3,552.5,150.0,16.93,2025-12-08,17.62,,True,,,True,,,False,,Tariff regime ongoing (no new shock)
+33,2026-02-23,acceleration,459.5,763.3,150.0,18.32,2026-02-16,29.49,2026-03-09,False,2026-04-13,5.0,False,19.23,0.9527,False,,Continued tariff / trade uncertainty
+34,2026-05-04,acceleration,474.2,697.6,150.0,18.79,2026-04-27,18.43,,True,,,True,,,False,,Elevated tariff baseline (no discrete event)
+35,2026-06-22,acceleration,436.0,959.2,150.0,16.65,2026-06-10,,,True,,,True,,,False,,Tariff regime — no discrete trigger

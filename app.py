@@ -1,0 +1,597 @@
+"""
+app.py  —  SCOUT Concepts & VIX Forecast Dashboard
+==================================================
+An interactive proof-of-value app for the JAIS revision. It presents:
+
+  (1) VIX and D7 forecasts over time — actual VIX across the chosen window with
+      each selected model's 7-day-ahead (D7) forecast overlaid (seed-42 run):
+      SCOUT methods in blue, topic-model benchmarks in pink, the no-text baseline
+      in grey. Market-stress incidents are marked.
+  (2) SCOUT concepts (primary interpretability) — for a chosen training year, the
+      model's learned personal-finance concepts, which topics' share-of-voice rises
+      or falls ahead of market uncertainty (correlation with the forward VIX window
+      SCOUT is guided on), how the concept mix moves through the year, and exemplars.
+  (3) Household worry themes (supporting analysis, at the bottom) — the 7 a-priori
+      household-worry themes, a model-independent corroboration of the SCOUT reading.
+
+The learned SCOUT concepts are the paper's primary interpretability channel; the
+worry themes are kept as an independent cross-check.
+
+Run (the base conda env has streamlit 1.54 + plotly + pyarrow):
+    conda activate base
+    streamlit run src/app.py
+
+Data (all precomputed, read-only):
+    export_manuscript_4Aug/parquets/sentences_with_concepts_train<year>.parquet
+    export_manuscript_4Aug/concepts/train_year_<year>/concept_<i>.txt (+ _examples.txt)
+    export_manuscript_4Aug/forecasts/<method>/eval_<year>/<ARCH>_<tag>_cv.parquet
+    exports_epu_benchmarks/forecasts/<method>/eval_<year>/<ARCH>_topic_cv.parquet
+    outputs/worry_themes/daily_theme_shares.csv (+ t2r_events, exemplars, event_matrix)
+"""
+import os
+import glob
+import re
+import math
+from collections import Counter
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+# ── paths (self-contained bundle: everything lives under ./data) ──────────────
+BASE        = os.path.dirname(os.path.abspath(__file__))
+DATA        = os.path.join(BASE, "data")
+WT_DIR      = os.path.join(DATA, "worry_themes")
+DAILY_PATH  = os.path.join(WT_DIR, "daily_theme_shares.csv")
+EXEMP_PATH  = os.path.join(WT_DIR, "theme_exemplars.md")
+EVENT_PATH  = os.path.join(WT_DIR, "t2r_events.csv")
+CONCEPT_DIR = os.path.join(DATA, "concepts")     # stats_<year>.parquet + text_<year>.parquet
+FC_DIR      = os.path.join(DATA, "forecasts")     # <method>__<arch>.parquet
+
+# ── SCOUT concept metadata ───────────────────────────────────────────────────
+# Concepts are re-learned each training year, so a concept index is meaningful only
+# within its own year (paper §9.1). Concept assignments exist for every year; the
+# picker below lets the event dropdown drive which year's model is shown.
+# Years with a defined forward-VIX target (mean VIX t+5..t+9). 2026 is excluded:
+# its parquet carries only the EUI target (eui_t*), the VIX forward window runs
+# past the data end, so 2026 events fall back to the latest complete year (2025).
+CONCEPT_YEARS = list(range(2019, 2026))
+DEFAULT_CONCEPT_YEAR = 2023          # the paper's canonical example (Table 7)
+N_CONCEPTS = 20
+
+# Curated names for the 2023 concepts, matching Table 7 of the paper. 2023 is the
+# anchor: every other year's concepts are mapped onto these names by keyword
+# similarity (build_labels), so labels stay consistent across years for the viz.
+CONCEPT_NAMES_2023 = {
+    1: "Taxes", 2: "Employer plans (401k)", 10: "Job search",
+    6: "Banking / savings", 9: "Investing / market", 4: "Retirement (IRA/Roth)",
+    7: "Housing / rates", 0: "Debt payments", 5: "Car buying",
+    19: "New-car purchase", 3: "Credit-card debt", 8: "Loans / credit",
+    11: "Job / income stress", 12: "Car loans", 13: "Savings / housing",
+    14: "Home / market", 15: "Insurance / bills", 16: "Student loans",
+    17: "Life insurance", 18: "Household debt",
+}
+# Stopwords for TF-IDF concept-keyword derivation (used to name non-2023 years).
+CONCEPT_STOP = set((
+    "the a an to of and or in on for with i you it is are was be been being have has "
+    "had do does did not no if but as at by from about into out up down so than then "
+    "just get got go going make made money need want really like know think im ive "
+    "dont doesnt cant youre theyre thats what which who when where how much many more "
+    "most some any all other also because here there their his her she he will would "
+    "could should can pay paying account year years month months time back way take "
+    "even still lot my your our we they them this that these those"
+).split())
+
+# Diverging polarity for the concept–VIX correlation: warm = share rises with
+# uncertainty (protection/planning), cool = share falls (discretionary). Sign is
+# also carried by bar direction and the value label, so colour is never the only cue.
+CORR_POS = "#D55E00"   # vermillion  (rises with VIX)
+CORR_NEG = "#0072B2"   # blue        (falls with VIX)
+CORR_MID = "#BBBBBB"   # neutral grey near zero
+# Categorical palette for the concept share-of-voice lines (Okabe-Ito, CVD-safe).
+CONCEPT_LINE_PALETTE = ["#0072B2", "#D55E00", "#009E73", "#CC79A7",
+                        "#E69F00", "#56B4E9", "#661100", "#117733"]
+
+# ── worry-theme metadata (supporting analysis) ───────────────────────────────
+THEMES = ["recession_fear", "job_security", "sell_off", "inflation_costs",
+          "debt_stress", "housing_worry", "emergency_savings"]
+LABEL = {
+    "recession_fear": "Recession fear", "job_security": "Job security",
+    "sell_off": "Sell-off urge", "inflation_costs": "Inflation / costs",
+    "debt_stress": "Debt stress", "housing_worry": "Housing",
+    "emergency_savings": "Emergency savings",
+}
+THEME_COLOR = {
+    "recession_fear": "#D55E00", "job_security": "#E69F00",
+    "sell_off": "#CC79A7", "inflation_costs": "#0072B2",
+    "debt_stress": "#009E73", "housing_worry": "#56B4E9",
+    "emergency_savings": "#999999",
+}
+VIX_COLOR = "#111111"
+
+# ── forecast methods (uniform schema: unique_id, ds, cutoff, yhat, y) ─────────
+# SCOUT = the paper's hard-assignment model (formerly scout_int). Benchmarks with
+# EPU features come from the EPU-benchmark run; base is the no-text baseline.
+HORIZON_DAYS = 7
+# For a consistent comparison every text method carries the newspaper-EPU feature
+# columns (SCOUT included). The no-text references are the plain baseline and
+# tabular_epu (EPU features only, no forum text — i.e. a "base+EPU").
+METHODS = ["scout_epu", "textfactors_epu", "berttopic_epu", "gdcm_fast_epu",
+           "tabular_epu", "base"]
+# one consolidated file per (method, arch): data/forecasts/<method>__<arch>.parquet,
+# columns ds, cutoff, yhat, y.
+FC_NAME = {
+    "scout_epu": "SCOUT+EPU", "textfactors_epu": "TextFactors+EPU",
+    "berttopic_epu": "BERTopic+EPU", "gdcm_fast_epu": "GDCM_fast+EPU",
+    "tabular_epu": "EPU only (no text)", "base": "No-text baseline",
+}
+FC_COLOR = {
+    "scout_epu": "#08519C",                                   # blue (our method)
+    "textfactors_epu": "#C51B8A", "berttopic_epu": "#F768A1",  # pink (benchmarks)
+    "gdcm_fast_epu": "#FA9FB5",                                # pink (benchmark)
+    "tabular_epu": "#B15928",                                 # brown (EPU only, no text)
+    "base": "#7F7F7F",                                        # grey (baseline)
+}
+FC_DASH = {
+    "scout_epu": "dash", "textfactors_epu": "dot",
+    "berttopic_epu": "dashdot", "gdcm_fast_epu": "longdash",
+    "tabular_epu": "dot", "base": "solid",
+}
+
+st.set_page_config(page_title="SCOUT — Concepts & VIX Forecast",
+                   page_icon="📈", layout="wide")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  LOADERS
+# ══════════════════════════════════════════════════════════════════════════════
+@st.cache_data(show_spinner=False)
+def load_daily():
+    df = pd.read_csv(DAILY_PATH, parse_dates=["ds"]).sort_values("ds").reset_index(drop=True)
+    hard = df[[f"{t}_hard" for t in THEMES]].clip(lower=0)
+    tot = hard.sum(axis=1).replace(0, np.nan)
+    for t in THEMES:
+        df[f"{t}_mix"] = (df[f"{t}_hard"] / tot).fillna(0.0)
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def load_events():
+    if not os.path.exists(EVENT_PATH):
+        return pd.DataFrame(columns=["t0", "incident"])
+    e = pd.read_csv(EVENT_PATH, parse_dates=["t0"])
+    m = ((e.get("no_vix_event", False) == False) &
+         (e.get("manually_excluded", False) == False) &
+         (e["t0"] >= "2019-01-01") & (e["t0"] <= "2026-07-09"))
+    return e.loc[m, ["t0", "incident"]].sort_values("t0").reset_index(drop=True)
+
+
+@st.cache_data(show_spinner=False)
+def load_exemplars():
+    if not os.path.exists(EXEMP_PATH):
+        return ""
+    with open(EXEMP_PATH, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _stats_pq(year):
+    return os.path.join(CONCEPT_DIR, f"stats_{year}.parquet")
+
+
+def _text_pq(year):
+    return os.path.join(CONCEPT_DIR, f"text_{year}.parquet")
+
+
+@st.cache_data(show_spinner=True)
+def concept_stats(year):
+    """Per-concept forward-VIX correlation, share-of-voice, and daily share series.
+    Correlates each concept's daily share against SCOUT's own guidance target,
+    mean(VIX[t+5..t+9]) centred at t+7 (02_scout_train.py), i.e. what a topic's
+    prevalence anticipates about future VIX."""
+    ccols = [f"concept_{i}" for i in range(N_CONCEPTS)]
+    fwd = [f"vix_t{k}" for k in range(5, 10)]
+    df = pd.read_parquet(_stats_pq(year), columns=["date"] + ccols + fwd)
+    df["date"] = pd.to_datetime(df["date"])
+    df["vix_fwd"] = df[fwd].mean(axis=1)
+    daily = df.groupby("date")[ccols + ["vix_fwd"]].mean().reset_index()
+    corr = {i: float(daily[f"concept_{i}"].corr(daily["vix_fwd"])) for i in range(N_CONCEPTS)}
+    share = {i: float(df[f"concept_{i}"].mean()) for i in range(N_CONCEPTS)}
+    daily = daily.rename(columns={f"concept_{i}": f"share_{i}" for i in range(N_CONCEPTS)})
+    return daily, corr, share
+
+
+@st.cache_data(show_spinner=True)
+def concept_text(year, topn=12, n_ex=3):
+    """Derive per-concept keywords (TF-IDF over the year's 20 concepts) and a few
+    exemplar sentences, straight from the parquet, so every year is described the
+    same way regardless of which keyword files were exported."""
+    ccols = [f"concept_{i}" for i in range(N_CONCEPTS)]
+    df = pd.read_parquet(_text_pq(year), columns=["text"] + ccols)
+    assign = df[ccols].values.argmax(1)
+    toks = df["text"].fillna("").str.lower().str.findall(r"[a-z]{3,}")
+    per = [Counter() for _ in range(N_CONCEPTS)]
+    ex = [[] for _ in range(N_CONCEPTS)]
+    for c, t, raw in zip(assign, toks, df["text"]):
+        for w in t:
+            if w not in CONCEPT_STOP:
+                per[c][w] += 1
+        if len(ex[c]) < n_ex and isinstance(raw, str) and 60 <= len(raw) <= 320:
+            ex[c].append(raw.strip())
+    dfreq = Counter()
+    for i in range(N_CONCEPTS):
+        for w, ct in per[i].items():
+            if ct >= 5:
+                dfreq[w] += 1
+    kw = {}
+    for i in range(N_CONCEPTS):
+        tot = sum(per[i].values()) or 1
+        sc = [(w, (per[i][w] / tot) * math.log(N_CONCEPTS / (dfreq[w] or 1)))
+              for w in per[i] if per[i][w] >= 5]
+        sc.sort(key=lambda x: -x[1])
+        kw[i] = [w for w, _ in sc[:topn]]
+    return kw, ex
+
+
+def _kw_label(words):
+    return " / ".join(w.title() for w in words[:2]) if words else "Misc"
+
+
+def build_labels(year, kw, anchor_kw, min_overlap=2):
+    """Name each concept by mapping it to the 2023 curated concept it most
+    resembles (keyword overlap); genuinely new topics keep a keyword label.
+    Duplicated names within a year are disambiguated by a leading keyword."""
+    names = {}
+    for i in range(N_CONCEPTS):
+        if year == DEFAULT_CONCEPT_YEAR and i in CONCEPT_NAMES_2023:
+            names[i] = CONCEPT_NAMES_2023[i]
+            continue
+        best, bs = None, 0
+        for ai, aw in anchor_kw.items():
+            s = len(set(kw[i][:10]) & set(aw[:10]))
+            if s > bs:
+                bs, best = s, ai
+        names[i] = (CONCEPT_NAMES_2023[best]
+                    if best is not None and bs >= min_overlap and best in CONCEPT_NAMES_2023
+                    else _kw_label(kw[i]))
+    seen = {}
+    for i in range(N_CONCEPTS):
+        seen.setdefault(names[i], []).append(i)
+    for nm, idxs in seen.items():
+        if len(idxs) > 1:
+            for i in idxs:
+                names[i] = f"{nm} ({kw[i][0] if kw[i] else i})"
+    return names
+
+
+def load_concepts(year):
+    """Assemble concept diagnostics + consistent labels for a training year.
+    Labels are anchored to the 2023 curated names so they stay comparable across
+    years (build_labels); 2023 itself uses the curated names directly."""
+    daily, corr, share = concept_stats(year)
+    kw, ex = concept_text(year)
+    anchor_kw, _ = concept_text(DEFAULT_CONCEPT_YEAR)
+    label = build_labels(year, kw, anchor_kw)
+    return {"daily": daily, "corr": corr, "share": share,
+            "label": label, "keywords": kw, "examples": ex}
+
+
+@st.cache_data(show_spinner=False)
+def load_forecasts():
+    """Load D1-D14 forecasts keyed by (method, arch) -> DataFrame[ds, cutoff, yhat, y, h]."""
+    out = {}
+    for method in METHODS:
+        for arch in ("NBEATSx", "NHITS"):
+            path = os.path.join(FC_DIR, f"{method}__{arch}.parquet")
+            if not os.path.exists(path):
+                continue
+            df = pd.read_parquet(path)
+            df["ds"] = pd.to_datetime(df["ds"])
+            df["cutoff"] = pd.to_datetime(df["cutoff"])
+            df["h"] = (df["ds"] - df["cutoff"]).dt.days
+            out[(method, arch)] = df.sort_values(["cutoff", "ds"]).reset_index(drop=True)
+    return out
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  SIDEBAR
+# ══════════════════════════════════════════════════════════════════════════════
+st.sidebar.title("⚙️  Controls")
+arch = st.sidebar.radio("Forecaster", ["NBEATSx", "NHITS"], index=0,
+                        help="Both are reported; NBEATSx is the stronger base.")
+# The SCOUT concept model shown is driven entirely by the event dropdown in the
+# main panel (resolved below, once events are loaded), not a separate control.
+show_events = st.sidebar.checkbox("Mark market-stress incidents", value=True)
+show_fc_overlay = st.sidebar.checkbox("Overlay forecasts", value=True)
+overlay_methods = st.sidebar.multiselect(
+    "Methods to overlay", METHODS,
+    default=METHODS,
+    format_func=lambda m: FC_NAME[m], disabled=not show_fc_overlay,
+    help="Which models' D7 VIX forecasts to draw. All text methods carry EPU "
+         "features for a like-for-like comparison; SCOUT+EPU is blue, the text "
+         "benchmarks pink, EPU-only (no text) brown, the no-text baseline grey.")
+st.sidebar.markdown("---")
+st.sidebar.markdown(
+    "**What you are seeing**\n\n"
+    "The dark line is VIX over time; dashed lines are the selected models' "
+    "day-ahead VIX forecasts. Below, SCOUT's own learned personal-finance concepts "
+    "show which household-money topics rise or fall as market uncertainty builds. "
+    "The household worry themes at the bottom are an independent cross-check.\n\n"
+    "Data: Reddit r/personalfinance, StackExchange Personal Finance, Bogleheads."
+)
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  LOAD
+# ══════════════════════════════════════════════════════════════════════════════
+daily = load_daily()
+events = load_events()
+forecasts = load_forecasts()
+
+dmin, dmax = daily["ds"].min().date(), daily["ds"].max().date()
+
+st.title("📈  SCOUT — VIX Forecasts and Concepts from Personal-Finance Forums")
+st.markdown(
+    "SCOUT turns personal-finance-forum discourse into short-horizon VIX forecasts "
+    "and, because its concepts are interpretable, names the signal it forecasts. "
+    "The chart tracks VIX with the day-ahead forecasts overlaid and market-stress "
+    "incidents marked; the section below reads the uncertainty signal off SCOUT's "
+    "own learned concepts."
+)
+
+# ── jump-to-incident (snaps the window + as-of date to a chosen event) ─────────
+FREE = "— free explore —"
+PAD = 30
+inc_labels = [f"{r.t0:%Y-%m-%d} · {r.incident}" for r in events.itertuples()]
+
+
+def _frame_event(ev):
+    lo = max(dmin, (pd.Timestamp(ev) - pd.Timedelta(days=PAD)).date())
+    hi = min(dmax, (pd.Timestamp(ev) + pd.Timedelta(days=PAD)).date())
+    return lo, hi
+
+
+def _snap_to_incident():
+    pick = st.session_state.get("incident_pick", FREE)
+    if pick == FREE:
+        return
+    ev = pd.Timestamp(pick.split(" · ")[0]).date()
+    st.session_state.win_range = _frame_event(ev)
+    st.session_state.asof_date = ev
+    # drive the SCOUT concept model to the event's training year
+    st.session_state.concept_year_sel = min(max(ev.year, CONCEPT_YEARS[0]), CONCEPT_YEARS[-1])
+
+
+default_idx = len(inc_labels) if inc_labels else 0
+if "win_range" not in st.session_state and inc_labels:
+    _ev0 = events["t0"].max().date()
+    st.session_state.win_range = _frame_event(_ev0)
+    st.session_state.asof_date = _ev0
+    # first load: default the concept model to the default event's year too, so the
+    # concept section is consistent with the rest of the page (2026 events -> 2025)
+    st.session_state.concept_year_sel = min(max(_ev0.year, CONCEPT_YEARS[0]), CONCEPT_YEARS[-1])
+if "concept_year_sel" not in st.session_state:
+    st.session_state.concept_year_sel = DEFAULT_CONCEPT_YEAR
+
+st.selectbox(
+    "Jump to a market-stress incident",
+    [FREE] + inc_labels, index=default_idx, key="incident_pick",
+    on_change=_snap_to_incident,
+    help="Snaps the time window and the forecast 'as-of' date to the event; "
+         "switch to free explore to drag freely.")
+
+# concept model follows the selected event (clamped to years with a forward-VIX target)
+concept_year = int(min(max(st.session_state.concept_year_sel,
+                           CONCEPT_YEARS[0]), CONCEPT_YEARS[-1]))
+concepts = load_concepts(concept_year)
+
+# ── as-of / window controls ───────────────────────────────────────────────────
+c_l, c_r = st.columns([3, 2])
+with c_l:
+    win = st.slider("Time window", min_value=dmin, max_value=dmax,
+                    value=(pd.Timestamp("2019-06-01").date(), dmax),
+                    format="MMM YYYY", key="win_range")
+if "asof_date" in st.session_state:
+    st.session_state.asof_date = min(max(st.session_state.asof_date, win[0]), win[1])
+with c_r:
+    as_of = st.slider("Forecast 'as-of' date", min_value=win[0], max_value=win[1],
+                      value=win[1], format="MMM DD, YYYY", key="asof_date",
+                      help="SCOUT forecasts VIX for the next 14 days from here.")
+
+w0, w1 = pd.Timestamp(win[0]), pd.Timestamp(win[1])
+as_of_ts = pd.Timestamp(as_of)
+dwin = daily[(daily["ds"] >= w0) & (daily["ds"] <= w1)]
+
+# ── metric row ─────────────────────────────────────────────────────────────────
+row_asof = daily.iloc[(daily["ds"] - as_of_ts).abs().argmin()]
+strongest_up = max(concepts["corr"], key=lambda i: concepts["corr"][i])
+strongest_dn = min(concepts["corr"], key=lambda i: concepts["corr"][i])
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("As-of date", as_of_ts.date().isoformat())
+m2.metric("VIX (as-of)", f"{row_asof['vix']:.1f}")
+m3.metric(f"Rises most with VIX ({concept_year})", concepts["label"][strongest_up],
+          f"r = {concepts['corr'][strongest_up]:+.2f}")
+m4.metric(f"Falls most with VIX ({concept_year})", concepts["label"][strongest_dn],
+          f"r = {concepts['corr'][strongest_dn]:+.2f}")
+
+st.markdown("---")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  PANEL 1 — VIX OVER TIME WITH SCOUT FORECASTS OVERLAID
+# ══════════════════════════════════════════════════════════════════════════════
+st.subheader("VIX and 7-day-ahead (D7) forecasts over time")
+
+fig = go.Figure()
+fig.add_trace(go.Scatter(
+    x=dwin["ds"], y=dwin["vix"], name="VIX",
+    mode="lines", line=dict(color=VIX_COLOR, width=1.8),
+    hovertemplate="%{x|%b %d %Y}  VIX=%{y:.1f}<extra></extra>"))
+
+if show_fc_overlay:
+    kd = HORIZON_DAYS
+    for method in [m for m in METHODS if m in overlay_methods]:
+        mk = (method, arch)
+        if mk not in forecasts:
+            continue
+        sub = forecasts[mk]
+        sub = sub[(sub["h"] == kd) & (sub["ds"] >= w0) & (sub["ds"] <= w1)].sort_values("ds")
+        if sub.empty:
+            continue
+        fig.add_trace(go.Scatter(
+            x=sub["ds"], y=sub["yhat"], name=f"{FC_NAME[method]} (D7)",
+            mode="lines+markers", marker=dict(size=4),
+            line=dict(color=FC_COLOR[method], width=2, dash=FC_DASH[method]),
+            hovertemplate="%{x|%b %d %Y}  " + FC_NAME[method] + " D7=%{y:.1f}<extra></extra>"))
+
+if show_events:
+    for _, ev in events[(events.t0 >= w0) & (events.t0 <= w1)].iterrows():
+        fig.add_vline(x=ev["t0"], line_width=1, line_dash="dot",
+                      line_color="rgba(80,80,80,0.55)")
+        fig.add_annotation(x=ev["t0"], y=1.0, yref="paper", showarrow=False,
+                           text=ev["incident"].split("(")[0].strip()[:22],
+                           textangle=-90, xanchor="left", yanchor="top",
+                           font=dict(size=8, color="rgba(60,60,60,0.8)"))
+
+fig.add_vline(x=as_of_ts, line_width=2, line_color="#D55E00")
+fig.add_annotation(x=as_of_ts, y=1.0, yref="paper", text="as-of", showarrow=False,
+                   xanchor="left", yanchor="bottom", font=dict(size=11, color="#D55E00"))
+fig.update_layout(
+    height=480, margin=dict(l=50, r=30, t=30, b=40),
+    yaxis=dict(title="VIX"),
+    xaxis=dict(title="Date", rangeslider=dict(visible=True), type="date"),
+    showlegend=True, legend=dict(orientation="h", y=-0.30, x=0, title_text="Series"),
+    hovermode="x unified")
+st.plotly_chart(fig, width='stretch')
+_ov = ("Coloured lines are each model's D7 VIX forecast: SCOUT+EPU blue, text "
+       "benchmarks pink, EPU-only (no text) brown, the no-text baseline grey solid. "
+       if show_fc_overlay else "")
+st.caption(_ov + "Dotted verticals are market-stress incidents; drag the slider "
+           "under the chart to zoom.")
+
+st.markdown("---")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  PANEL 2 — SCOUT CONCEPTS: WHICH TOPICS ANTICIPATE UNCERTAINTY
+# ══════════════════════════════════════════════════════════════════════════════
+st.header("SCOUT concepts: reading uncertainty off the model's own topics")
+_evyr = int(pd.Timestamp(st.session_state.incident_pick.split(" · ")[0]).year) \
+    if st.session_state.get("incident_pick", FREE) != FREE else None
+_fallback = "  (2026 has no forward-VIX target yet, so its events show the latest " \
+            "complete model, 2025.)" if _evyr == 2026 else ""
+st.markdown(
+    f"SCOUT's concepts are hard-assigned, nameable personal-finance topics learned "
+    f"for the **{concept_year}** training year, which follows the event selected above."
+    f"{_fallback} Each concept is trained so its daily "
+    "share-of-voice tracks a forward VIX window; the correlation below says what a "
+    "topic's prevalence anticipates. Protection and planning topics (taxes, "
+    "retirement, jobs, investing) rise with uncertainty; discretionary topics "
+    "(car-buying, credit spending) fade.")
+
+# ── concept–VIX correlation (diverging bar, Table 7) ──────────────────────────
+order = sorted(range(N_CONCEPTS), key=lambda i: concepts["corr"][i])   # neg → pos
+corr_vals = [concepts["corr"][i] for i in order]
+corr_lbls = [concepts["label"][i] for i in order]
+corr_kw = ["; ".join(concepts["keywords"][i][:3]) for i in order]
+
+
+def _corr_color(v):
+    if v >= 0.05:
+        return CORR_POS
+    if v <= -0.05:
+        return CORR_NEG
+    return CORR_MID
+
+
+cbar = go.Figure(go.Bar(
+    x=corr_vals, y=corr_lbls, orientation="h",
+    marker_color=[_corr_color(v) for v in corr_vals],
+    text=[f"{v:+.2f}" for v in corr_vals], textposition="outside",
+    customdata=corr_kw,
+    hovertemplate="<b>%{y}</b><br>corr with VIX = %{x:+.2f}"
+                  "<br>keywords: %{customdata}<extra></extra>"))
+cbar.update_layout(
+    height=560, margin=dict(l=10, r=30, t=10, b=40),
+    xaxis=dict(title="Correlation of daily share-of-voice with forward VIX (t+5..t+9, ~1 week ahead)",
+               zeroline=True, zerolinewidth=1.5, zerolinecolor="#888"),
+    yaxis=dict(title=""), bargap=0.25)
+st.plotly_chart(cbar, width='stretch')
+st.caption(f"Concept share-of-voice vs. the forward VIX window SCOUT is guided on "
+           f"(mean of VIX t+5..t+9, centred at t+7), {concept_year} training year. "
+           "Warm bars are topics whose forum attention rises about a week before "
+           "uncertainty climbs; cool bars fall. Hover for each concept's keywords.")
+
+# ── concept share-of-voice over the training year (single-scale lines) ────────
+st.subheader(f"How the concept mix moves through {concept_year}")
+cdaily = concepts["daily"].copy()
+cdaily = cdaily.set_index("date").sort_index()
+weekly = cdaily.resample("W").mean()
+top_by_mag = sorted(range(N_CONCEPTS), key=lambda i: -abs(concepts["corr"][i]))[:6]
+
+lfig = go.Figure()
+for k, i in enumerate(sorted(top_by_mag, key=lambda i: -concepts["corr"][i])):
+    lfig.add_trace(go.Scatter(
+        x=weekly.index, y=weekly[f"share_{i}"] * 100,
+        name=f"{concepts['label'][i]} ({concepts['corr'][i]:+.2f})",
+        mode="lines", line=dict(color=CONCEPT_LINE_PALETTE[k % len(CONCEPT_LINE_PALETTE)], width=2),
+        hovertemplate="%{x|%b %d %Y}  " + concepts["label"][i] +
+                      " = %{y:.1f}% of voice<extra></extra>"))
+yr0, yr1 = pd.Timestamp(f"{concept_year}-01-01"), pd.Timestamp(f"{concept_year}-12-31")
+if show_events:
+    for _, ev in events[(events.t0 >= yr0) & (events.t0 <= yr1)].iterrows():
+        lfig.add_vline(x=ev["t0"], line_width=1, line_dash="dot",
+                       line_color="rgba(80,80,80,0.55)")
+        lfig.add_annotation(x=ev["t0"], y=1.0, yref="paper", showarrow=False,
+                            text=ev["incident"].split("(")[0].strip()[:20],
+                            textangle=-90, xanchor="left", yanchor="top",
+                            font=dict(size=8, color="rgba(60,60,60,0.8)"))
+lfig.update_layout(
+    height=380, margin=dict(l=50, r=30, t=20, b=40),
+    yaxis=dict(title="Share of voice (%)"),
+    xaxis=dict(title="Date", range=[yr0, yr1], type="date"),
+    showlegend=True, legend=dict(orientation="h", y=-0.28, x=0, title_text="Concept (corr)"),
+    hovermode="x unified")
+st.plotly_chart(lfig, width='stretch')
+st.caption("Weekly share-of-voice of the six concepts with the strongest VIX "
+           "correlation (sign in the legend). Dotted verticals mark market-stress "
+           "incidents within the training year, where the mix visibly shifts.")
+
+# ── concept exemplars ─────────────────────────────────────────────────────────
+with st.expander(f"Representative sentences per SCOUT concept ({concept_year})"):
+    for i in sorted(range(N_CONCEPTS), key=lambda i: -abs(concepts["corr"][i])):
+        ex = concepts["examples"][i]
+        if not ex:
+            continue
+        kw = ", ".join(concepts["keywords"][i][:4])
+        st.markdown(f"**{concepts['label'][i]}**  ·  r = {concepts['corr'][i]:+.2f}  ·  _{kw}_")
+        for s in ex:
+            st.markdown(f"> {s}")
+
+st.markdown("---")
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  PANEL 3 — SUPPORTING ANALYSIS: HOUSEHOLD WORRY THEMES
+# ══════════════════════════════════════════════════════════════════════════════
+st.header("Supporting analysis: household worry themes")
+st.markdown(
+    "An independent, model-free cross-check on the SCOUT reading above. These seven "
+    "a-priori household-money worries are scored directly with the frozen encoder "
+    "(no forecasting objective), so agreement with SCOUT's learned concepts is "
+    "corroboration rather than circularity (paper §9.3).")
+
+mix_now = {t: row_asof[f"{t}_mix"] for t in THEMES}
+order_t = sorted(THEMES, key=lambda t: -mix_now[t])
+st.subheader(f"Current worry mix (as of {as_of_ts.date()})")
+bar = go.Figure(go.Bar(
+    x=[mix_now[t] * 100 for t in order_t], y=[LABEL[t] for t in order_t],
+    orientation="h", marker_color=[THEME_COLOR[t] for t in order_t],
+    text=[f"{mix_now[t]*100:.0f}%" for t in order_t], textposition="outside",
+    hovertemplate="%{y}: %{x:.1f}% of mix<extra></extra>"))
+bar.update_layout(height=300, margin=dict(l=10, r=30, t=10, b=30),
+                  xaxis_title="Share of worry mix (%)",
+                  yaxis=dict(autorange="reversed"))
+st.plotly_chart(bar, width='stretch')
+st.caption("The mix of household-money worries in forum discourse on this date. "
+           "Recession fear and job security are the themes that track VIX, echoing "
+           "SCOUT's protection-topics-up pattern above.")
+
+with st.expander("Representative sentences per worry theme"):
+    ex = load_exemplars()
+    st.markdown(ex if ex else "_theme_exemplars.md not found._")
