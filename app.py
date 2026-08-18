@@ -121,7 +121,7 @@ METHODS = ["scout_epu", "textfactors_epu", "berttopic_epu", "gdcm_fast_epu",
 # one consolidated file per (method, arch): data/forecasts/<method>__<arch>.parquet,
 # columns ds, cutoff, yhat, y.
 FC_NAME = {
-    "scout_epu": "SCOUT+EPU", "textfactors_epu": "TextFactors+EPU",
+    "scout_epu": "SCOUT+EPU", "textfactors_epu": "TextualFactors+EPU",
     "berttopic_epu": "BERTopic+EPU", "gdcm_fast_epu": "GDCM+EPU",
     "tabular_epu": "EPU only (no text)", "base": "No-text baseline",
 }
