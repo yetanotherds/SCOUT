@@ -122,7 +122,7 @@ METHODS = ["scout_epu", "textfactors_epu", "berttopic_epu", "gdcm_fast_epu",
 # columns ds, cutoff, yhat, y.
 FC_NAME = {
     "scout_epu": "SCOUT+EPU", "textfactors_epu": "TextFactors+EPU",
-    "berttopic_epu": "BERTopic+EPU", "gdcm_fast_epu": "GDCM_fast+EPU",
+    "berttopic_epu": "BERTopic+EPU", "gdcm_fast_epu": "GDCM+EPU",
     "tabular_epu": "EPU only (no text)", "base": "No-text baseline",
 }
 FC_COLOR = {
