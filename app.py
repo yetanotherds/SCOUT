@@ -3,30 +3,32 @@ app.py  —  SCOUT Concepts & VIX Forecast Dashboard
 ==================================================
 An interactive proof-of-value app for the JAIS revision. It presents:
 
-  (1) VIX and D7 forecasts over time — actual VIX across the chosen window with
-      each selected model's 7-day-ahead (D7) forecast overlaid (seed-42 run):
-      SCOUT methods in blue, topic-model benchmarks in pink, the no-text baseline
-      in grey. Market-stress incidents are marked.
-  (2) SCOUT concepts (primary interpretability) — for a chosen training year, the
-      model's learned personal-finance concepts, which topics' share-of-voice rises
-      or falls ahead of market uncertainty (correlation with the forward VIX window
-      SCOUT is guided on), how the concept mix moves through the year, and exemplars.
+  (1) VIX and window-averaged forecasts over time — actual VIX across the chosen
+      window with each selected model's forecast averaged over a decision window
+      (D1-D4, D5-D9 week-ahead, or D10-D14) overlaid: SCOUT in blue, the
+      unsupervised topic models and GDCM in pink, EPU-only brown, the no-text
+      baseline grey. Market-stress incidents are marked.
+  (2) SCOUT concepts (primary interpretability) — for a chosen evaluation vintage
+      (concepts frozen on 2018..E-2, applied to eval year E), the model's learned
+      personal-finance concepts, which topics' share-of-voice rises or falls ahead
+      of market uncertainty (correlation with the forward VIX window SCOUT is
+      guided on), how the concept mix moves through the year, and exemplars.
   (3) Household worry themes (supporting analysis, at the bottom) — the 7 a-priori
       household-worry themes, a model-independent corroboration of the SCOUT reading.
 
 The learned SCOUT concepts are the paper's primary interpretability channel; the
-worry themes are kept as an independent cross-check.
+worry themes are kept as an independent cross-check. Numbers come from the R3
+separated-protocol run (export_R3), eval years 2020-2026, K=20 concepts.
 
 Run (the base conda env has streamlit 1.54 + plotly + pyarrow):
     conda activate base
-    streamlit run src/app.py
+    streamlit run app.py
 
-Data (all precomputed, read-only):
-    export_manuscript_4Aug/parquets/sentences_with_concepts_train<year>.parquet
-    export_manuscript_4Aug/concepts/train_year_<year>/concept_<i>.txt (+ _examples.txt)
-    export_manuscript_4Aug/forecasts/<method>/eval_<year>/<ARCH>_<tag>_cv.parquet
-    exports_epu_benchmarks/forecasts/<method>/eval_<year>/<ARCH>_topic_cv.parquet
-    outputs/worry_themes/daily_theme_shares.csv (+ t2r_events, exemplars, event_matrix)
+Data (all precomputed, read-only; rebuilt from export_R3 into ./data):
+    data/forecasts/<method>__<arch>.parquet   (ds, cutoff, yhat, y; h = ds - cutoff)
+    data/concepts/stats_<E>.parquet           (date, concept_0..19, vix_t5..t9)
+    data/concepts/text_<E>.parquet            (text, concept_0..19)
+    data/worry_themes/daily_theme_shares.csv  (+ t2r_events, theme_exemplars)
 """
 import os
 import glob
@@ -49,28 +51,17 @@ CONCEPT_DIR = os.path.join(DATA, "concepts")     # stats_<year>.parquet + text_<
 FC_DIR      = os.path.join(DATA, "forecasts")     # <method>__<arch>.parquet
 
 # ── SCOUT concept metadata ───────────────────────────────────────────────────
-# Concepts are re-learned each training year, so a concept index is meaningful only
-# within its own year (paper §9.1). Concept assignments exist for every year; the
-# picker below lets the event dropdown drive which year's model is shown.
-# Years with a defined forward-VIX target (mean VIX t+5..t+9). 2026 is excluded:
-# its parquet carries only the EUI target (eui_t*), the VIX forward window runs
-# past the data end, so 2026 events fall back to the latest complete year (2025).
-CONCEPT_YEARS = list(range(2019, 2026))
-DEFAULT_CONCEPT_YEAR = 2023          # the paper's canonical example (Table 7)
+# Concepts are re-learned per vintage, so a concept index is meaningful only within
+# its own vintage. Under the separated protocol each vintage is identified by its
+# evaluation year E: concepts are frozen on 2018..E-2 and applied forward, and the
+# event dropdown drives which vintage is shown. Evaluation years run 2020-2026.
+CONCEPT_YEARS = list(range(2020, 2027))
+DEFAULT_CONCEPT_YEAR = 2022          # a clear stress-year vintage (COVID / Ukraine)
 N_CONCEPTS = 20
 
-# Curated names for the 2023 concepts, matching Table 7 of the paper. 2023 is the
-# anchor: every other year's concepts are mapped onto these names by keyword
-# similarity (build_labels), so labels stay consistent across years for the viz.
-CONCEPT_NAMES_2023 = {
-    1: "Taxes", 2: "Employer plans (401k)", 10: "Job search",
-    6: "Banking / savings", 9: "Investing / market", 4: "Retirement (IRA/Roth)",
-    7: "Housing / rates", 0: "Debt payments", 5: "Car buying",
-    19: "New-car purchase", 3: "Credit-card debt", 8: "Loans / credit",
-    11: "Job / income stress", 12: "Car loans", 13: "Savings / housing",
-    14: "Home / market", 15: "Insurance / bills", 16: "Student loans",
-    17: "Life insurance", 18: "Household debt",
-}
+# Concept names are derived from each concept's own top keywords (build_labels),
+# so no hand-curated index map is used (indices differ across vintages).
+CONCEPT_NAMES_2023 = {}
 # Stopwords for TF-IDF concept-keyword derivation (used to name non-2023 years).
 CONCEPT_STOP = set((
     "the a an to of and or in on for with i you it is are was be been being have has "
@@ -110,32 +101,32 @@ THEME_COLOR = {
 VIX_COLOR = "#111111"
 
 # ── forecast methods (uniform schema: unique_id, ds, cutoff, yhat, y) ─────────
-# SCOUT = the paper's hard-assignment model (formerly scout_int). Benchmarks with
-# EPU features come from the EPU-benchmark run; base is the no-text baseline.
-HORIZON_DAYS = 7
-# For a consistent comparison every text method carries the newspaper-EPU feature
-# columns (SCOUT included). The no-text references are the plain baseline and
-# tabular_epu (EPU features only, no forum text — i.e. a "base+EPU").
-METHODS = ["scout_epu", "textfactors_epu", "berttopic_epu", "gdcm_fast_epu",
-           "tabular_epu", "base"]
+# The lineup mirrors the paper's Table 4/5: SCOUT and SCOUT+EPU (our method), the
+# unsupervised topic models TextualFactors and BERTopic, the tuned guided-generative
+# GDCM, news-based EPU alone, and the no-text baseline, all at K=20 concepts.
+# Forecasts are reported over three decision windows rather than a single horizon.
+WINDOWS = {"D1 to D4": (1, 4), "D5 to D9 (week ahead)": (5, 9), "D10 to D14": (10, 14)}
+METHODS = ["scout", "scout_epu", "textfactors", "berttopic", "gdcm_tuned",
+           "epu", "base"]
 # one consolidated file per (method, arch): data/forecasts/<method>__<arch>.parquet,
 # columns ds, cutoff, yhat, y.
 FC_NAME = {
-    "scout_epu": "SCOUT+EPU", "textfactors_epu": "TextualFactors+EPU",
-    "berttopic_epu": "BERTopic+EPU", "gdcm_fast_epu": "GDCM+EPU",
-    "tabular_epu": "EPU only (no text)", "base": "No-text baseline",
+    "scout": "SCOUT", "scout_epu": "SCOUT+EPU",
+    "textfactors": "TextualFactors", "berttopic": "BERTopic",
+    "gdcm_tuned": "GDCM (tuned)", "epu": "EPU only (no text)",
+    "base": "No-text baseline",
 }
 FC_COLOR = {
-    "scout_epu": "#08519C",                                   # blue (our method)
-    "textfactors_epu": "#C51B8A", "berttopic_epu": "#F768A1",  # pink (benchmarks)
-    "gdcm_fast_epu": "#FA9FB5",                                # pink (benchmark)
-    "tabular_epu": "#B15928",                                 # brown (EPU only, no text)
+    "scout": "#08519C", "scout_epu": "#3182BD",               # blues (our method)
+    "textfactors": "#C51B8A", "berttopic": "#F768A1",          # pink (unsupervised)
+    "gdcm_tuned": "#FA9FB5",                                   # pink (guided-generative)
+    "epu": "#B15928",                                         # brown (EPU only, no text)
     "base": "#7F7F7F",                                        # grey (baseline)
 }
 FC_DASH = {
-    "scout_epu": "dash", "textfactors_epu": "dot",
-    "berttopic_epu": "dashdot", "gdcm_fast_epu": "longdash",
-    "tabular_epu": "dot", "base": "solid",
+    "scout": "dash", "scout_epu": "longdashdot",
+    "textfactors": "dot", "berttopic": "dashdot", "gdcm_tuned": "longdash",
+    "epu": "dot", "base": "solid",
 }
 
 st.set_page_config(page_title="SCOUT — Concepts & VIX Forecast",
@@ -298,6 +289,11 @@ def load_forecasts():
 st.sidebar.title("⚙️  Controls")
 arch = st.sidebar.radio("Forecaster", ["NBEATSx", "NHITS"], index=0,
                         help="Both are reported; NBEATSx is the stronger base.")
+window_lbl = st.sidebar.selectbox(
+    "Forecast window", list(WINDOWS), index=1,
+    help="Forecasts are averaged over each decision window (as in the paper's "
+         "Table 4): short term (D1-D4), the week ahead (D5-D9), or two weeks "
+         "ahead (D10-D14).")
 # The SCOUT concept model shown is driven entirely by the event dropdown in the
 # main panel (resolved below, once events are loaded), not a separate control.
 show_events = st.sidebar.checkbox("Mark market-stress incidents", value=True)
@@ -306,9 +302,9 @@ overlay_methods = st.sidebar.multiselect(
     "Methods to overlay", METHODS,
     default=METHODS,
     format_func=lambda m: FC_NAME[m], disabled=not show_fc_overlay,
-    help="Which models' D7 VIX forecasts to draw. All text methods carry EPU "
-         "features for a like-for-like comparison; SCOUT+EPU is blue, the text "
-         "benchmarks pink, EPU-only (no text) brown, the no-text baseline grey.")
+    help="Which models' window-averaged VIX forecasts to draw. SCOUT is blue, the "
+         "unsupervised topic models and GDCM pink, EPU-only (no text) brown, the "
+         "no-text baseline grey.")
 st.sidebar.markdown("---")
 st.sidebar.markdown(
     "**What you are seeing**\n\n"
@@ -417,7 +413,7 @@ st.markdown("---")
 # ══════════════════════════════════════════════════════════════════════════════
 #  PANEL 1 — VIX OVER TIME WITH SCOUT FORECASTS OVERLAID
 # ══════════════════════════════════════════════════════════════════════════════
-st.subheader("VIX and 7-day-ahead (D7) forecasts over time")
+st.subheader(f"VIX and window-averaged forecasts over time ({window_lbl})")
 
 fig = go.Figure()
 fig.add_trace(go.Scatter(
@@ -426,20 +422,27 @@ fig.add_trace(go.Scatter(
     hovertemplate="%{x|%b %d %Y}  VIX=%{y:.1f}<extra></extra>"))
 
 if show_fc_overlay:
-    kd = HORIZON_DAYS
+    lo, hi = WINDOWS[window_lbl]
+    center = int(round((lo + hi) / 2))
+    wtag = window_lbl.split(" (")[0]
     for method in [m for m in METHODS if m in overlay_methods]:
         mk = (method, arch)
         if mk not in forecasts:
             continue
         sub = forecasts[mk]
-        sub = sub[(sub["h"] == kd) & (sub["ds"] >= w0) & (sub["ds"] <= w1)].sort_values("ds")
+        sub = sub[(sub["h"] >= lo) & (sub["h"] <= hi)]
         if sub.empty:
             continue
+        g = sub.groupby("cutoff", as_index=False).agg(yhat=("yhat", "mean"))
+        g["x"] = g["cutoff"] + pd.Timedelta(days=center)
+        g = g[(g["x"] >= w0) & (g["x"] <= w1)].sort_values("x")
+        if g.empty:
+            continue
         fig.add_trace(go.Scatter(
-            x=sub["ds"], y=sub["yhat"], name=f"{FC_NAME[method]} (D7)",
+            x=g["x"], y=g["yhat"], name=f"{FC_NAME[method]} ({wtag})",
             mode="lines+markers", marker=dict(size=4),
             line=dict(color=FC_COLOR[method], width=2, dash=FC_DASH[method]),
-            hovertemplate="%{x|%b %d %Y}  " + FC_NAME[method] + " D7=%{y:.1f}<extra></extra>"))
+            hovertemplate="%{x|%b %d %Y}  " + FC_NAME[method] + "=%{y:.1f}<extra></extra>"))
 
 if show_events:
     for _, ev in events[(events.t0 >= w0) & (events.t0 <= w1)].iterrows():
@@ -460,9 +463,10 @@ fig.update_layout(
     showlegend=True, legend=dict(orientation="h", y=-0.30, x=0, title_text="Series"),
     hovermode="x unified")
 st.plotly_chart(fig, width='stretch')
-_ov = ("Coloured lines are each model's D7 VIX forecast: SCOUT+EPU blue, text "
-       "benchmarks pink, EPU-only (no text) brown, the no-text baseline grey solid. "
-       if show_fc_overlay else "")
+_ov = (f"Coloured lines are each model's forecast averaged over the {window_lbl} "
+       "window, plotted at the window's midpoint: SCOUT blue, the unsupervised topic "
+       "models and GDCM pink, EPU-only (no text) brown, the no-text baseline grey "
+       "solid. " if show_fc_overlay else "")
 st.caption(_ov + "Dotted verticals are market-stress incidents; drag the slider "
            "under the chart to zoom.")
 
@@ -472,16 +476,12 @@ st.markdown("---")
 #  PANEL 2 — SCOUT CONCEPTS: WHICH TOPICS ANTICIPATE UNCERTAINTY
 # ══════════════════════════════════════════════════════════════════════════════
 st.header("SCOUT concepts: reading uncertainty off the model's own topics")
-_evyr = int(pd.Timestamp(st.session_state.incident_pick.split(" · ")[0]).year) \
-    if st.session_state.get("incident_pick", FREE) != FREE else None
-_fallback = "  (2026 has no forward-VIX target yet, so its events show the latest " \
-            "complete model, 2025.)" if _evyr == 2026 else ""
 st.markdown(
-    f"SCOUT's concepts are hard-assigned, nameable personal-finance topics learned "
-    f"for the **{concept_year}** training year, which follows the event selected above."
-    f"{_fallback} Each concept is trained so its daily "
-    "share-of-voice tracks a forward VIX window; the correlation below says what a "
-    "topic's prevalence anticipates. Protection and planning topics (taxes, "
+    f"SCOUT's concepts are hard-assigned, nameable personal-finance topics for the "
+    f"**{concept_year}** evaluation vintage (concepts frozen on 2018 to {concept_year - 2} "
+    f"and applied forward), following the event selected above. Each concept is trained "
+    "so its daily share-of-voice tracks a forward VIX window; the correlation below "
+    "says what a topic's prevalence anticipates. Protection and planning topics (taxes, "
     "retirement, jobs, investing) rise with uncertainty; discretionary topics "
     "(car-buying, credit spending) fade.")
 
@@ -514,7 +514,7 @@ cbar.update_layout(
     yaxis=dict(title=""), bargap=0.25)
 st.plotly_chart(cbar, width='stretch')
 st.caption(f"Concept share-of-voice vs. the forward VIX window SCOUT is guided on "
-           f"(mean of VIX t+5..t+9, centred at t+7), {concept_year} training year. "
+           f"(mean of VIX t+5..t+9, centred at t+7), {concept_year} evaluation vintage. "
            "Warm bars are topics whose forum attention rises about a week before "
            "uncertainty climbs; cool bars fall. Hover for each concept's keywords.")
 
