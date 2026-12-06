@@ -577,7 +577,7 @@ st.markdown(
     "An independent, model-free cross-check on the SCOUT reading above. These seven "
     "a-priori household-money worries are scored directly with the frozen encoder "
     "(no forecasting objective), so agreement with SCOUT's learned concepts is "
-    "corroboration rather than circularity (paper §9.3).")
+    "corroboration")
 
 mix_now = {t: row_asof[f"{t}_mix"] for t in THEMES}
 order_t = sorted(THEMES, key=lambda t: -mix_now[t])
