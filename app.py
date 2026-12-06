@@ -70,7 +70,10 @@ CONCEPT_STOP = set((
     "dont doesnt cant youre theyre thats what which who when where how much many more "
     "most some any all other also because here there their his her she he will would "
     "could should can pay paying account year years month months time back way take "
-    "even still lot my your our we they them this that these those"
+    "even still lot my your our we they them this that these those "
+    # forum / URL scraping boilerplate (e.g. Bogleheads 'viewtopic.php' links)
+    "viewtopic php http https www com html htm org net url href aspx index "
+    "forum thread post reply quote edit"
 ).split())
 
 # Diverging polarity for the concept–VIX correlation: warm = share rises with
