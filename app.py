@@ -102,7 +102,7 @@ VIX_COLOR = "#111111"
 
 # ── forecast methods (uniform schema: unique_id, ds, cutoff, yhat, y) ─────────
 # The lineup mirrors the paper's Table 4/5: SCOUT and SCOUT+EPU (our method), the
-# unsupervised topic models TextualFactors and BERTopic, the tuned guided-generative
+# unsupervised topic models TextualFactors and BERTopic, the guided-generative
 # GDCM, news-based EPU alone, and the no-text baseline, all at K=20 concepts.
 # Forecasts are reported over three decision windows rather than a single horizon.
 WINDOWS = {"D1 to D4": (1, 4), "D5 to D9 (week ahead)": (5, 9), "D10 to D14": (10, 14)}
@@ -113,7 +113,7 @@ METHODS = ["scout", "scout_epu", "textfactors", "berttopic", "gdcm_tuned",
 FC_NAME = {
     "scout": "SCOUT", "scout_epu": "SCOUT+EPU",
     "textfactors": "TextualFactors", "berttopic": "BERTopic",
-    "gdcm_tuned": "GDCM (tuned)", "epu": "EPU only (no text)",
+    "gdcm_tuned": "GDCM", "epu": "EPU only (no text)",
     "base": "No-text baseline",
 }
 FC_COLOR = {

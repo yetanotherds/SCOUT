@@ -11,7 +11,7 @@ The app shows:
 1. **VIX and window-averaged forecasts over time** — actual VIX with each model's
    forecast averaged over a chosen decision window (D1-D4 short term, D5-D9 week
    ahead, or D10-D14 two weeks ahead) overlaid: SCOUT and SCOUT+EPU, the
-   unsupervised topic models (TextualFactors, BERTopic), the tuned GDCM, news-based
+   unsupervised topic models (TextualFactors, BERTopic), GDCM, news-based
    EPU alone, and a no-text baseline, with market-stress incidents marked.
 2. **SCOUT concepts** — for the evaluation vintage of the selected event, which
    personal-finance topics' share-of-voice rises or falls ahead of higher
