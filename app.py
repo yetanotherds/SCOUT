@@ -59,10 +59,38 @@ CONCEPT_YEARS = list(range(2020, 2027))
 DEFAULT_CONCEPT_YEAR = 2022          # a clear stress-year vintage (COVID / Ukraine)
 N_CONCEPTS = 20
 
-# Concept names are derived from each concept's own top keywords (build_labels),
-# so no hand-curated index map is used (indices differ across vintages).
-CONCEPT_NAMES_2023 = {}
-# Stopwords for TF-IDF concept-keyword derivation (used to name non-2023 years).
+# Concepts are re-learned per vintage, so a raw concept index carries no fixed
+# meaning. Rather than a hand-curated per-year index map, we name each concept by
+# matching its top TF-IDF keywords to a stable set of personal-finance topics
+# (THEME_RULES below, applied in curate()/build_labels). This gives a human-readable
+# name that is CONSISTENT across evaluation years: the same topic (e.g. bonds/CDs/
+# HYSA) gets the same label every year, instead of whatever its top two keywords
+# happened to be. A concept matching no theme keeps a two-keyword fallback label.
+THEME_RULES = [
+    ("Recession & downturn",        "downturn recession crash inflation recover bubble worst concern drop duration treasuries"),
+    ("Investing & markets",         "invest investing market equities stocks portfolio voo vti vtsax dca etfs brokerage gains returns allocation shares margin growth target blended"),
+    ("Bonds & savings yield",       "bonds bond yield hysa treasury cds taxable apy usfr spaxx piggy liquid"),
+    ("Housing & mortgages",         "mortgage refinance refi pmi hoa condo closing downpayment escrow property houses homes arm fha appraisal realtor equity recast land"),
+    ("Renting",                     "renting rent apartment lease bedroom rental tenant"),
+    ("Taxes",                       "tax irs turbotax filing file withholding withhold refund cpa deduction deductions agi mfj fica quarterly freetaxusa block accountant stimulus"),
+    ("Retirement accounts",         "roth ira rollover backdoor rmd rmds pension annuity distribution conversion conversions contribution contribute contributions match vesting solo magi traditional deferred retire retirement"),
+    ("Benefits & Social Security",  "pia gpo wep ssa fra benefits disability unemployment unemployed cobra application appeal irmaa claiming entitlement"),
+    ("Jobs & pay",                  "job jobs career pto raise raises compensation comp boss bonus counter interview quit internship remote gig hustle employer wage salary laid role negotiating startup retention"),
+    ("Banking & savings",           "bank banks ally chase wells fargo schwab fidelity marcus sofi apy atm deposit checking debit overdraft zelle ach fdic insured cma wealthfront varo union branch transactions banking wallet"),
+    ("Credit & lending",            "score utilization fico lender lenders cosigner signer approved denied financing loan forgiveness forbearance accruing refinancing statement cibc"),
+    ("Debt & bankruptcy",           "debt debts bankruptcy chapter collections collection consolidation snowball payday owe owed settle"),
+    ("Credit-card rewards",         "rewards points cashback amex citi sapphire costco preferred tiers perks promo blue verizon category"),
+    ("Car buying",                  "car cars truck vehicle honda toyota subaru dealer dealership miles mileage warranty msrp drive reliable hybrid newer suv"),
+    ("Insurance & health",          "insurance premium premiums deductible hdhp hsa aca medicare medicaid coverage policy policies geico dental umbrella network farm"),
+    ("Student loans & education",   "student loans college tuition school fafsa pslf degree semester scholarships aid utma custodial kids child kid university classes education schools"),
+    ("Estate & family",             "estate trust trusts inheritance probate beneficiary attorney mom dad father mother divorce married marriage wedding husband partner relationship gift death die passed brother fianc"),
+    ("Everyday essentials",         "utilities gas food groceries rent necessities internet household eating tight paycheck paychecks survive homeless uber doordash plasma restaurant"),
+    ("Budgeting & lifestyle",       "budget budgeting ynab spending frugal lifestyle vacation goals travel entertainment hcol subscription"),
+    ("Financial advisors",          "advisor advisors fiduciary planner cfp cfps aum personalfinance wiki subreddit reddit sub"),
+    ("Scams & disputes",            "scam fraud dispute complaint chargeback refunded ripped buyer timeshare bureau claims claim"),
+]
+THEME_SETS = [(name, set(sig.split())) for name, sig in THEME_RULES]
+# Stopwords for TF-IDF concept-keyword derivation.
 CONCEPT_STOP = set((
     "the a an to of and or in on for with i you it is are was be been being have has "
     "had do does did not no if but as at by from about into out up down so than then "
@@ -230,23 +258,23 @@ def _kw_label(words):
     return " / ".join(w.title() for w in words[:2]) if words else "Misc"
 
 
-def build_labels(year, kw, anchor_kw, min_overlap=2):
-    """Name each concept by mapping it to the 2023 curated concept it most
-    resembles (keyword overlap); genuinely new topics keep a keyword label.
-    Duplicated names within a year are disambiguated by a leading keyword."""
-    names = {}
-    for i in range(N_CONCEPTS):
-        if year == DEFAULT_CONCEPT_YEAR and i in CONCEPT_NAMES_2023:
-            names[i] = CONCEPT_NAMES_2023[i]
-            continue
-        best, bs = None, 0
-        for ai, aw in anchor_kw.items():
-            s = len(set(kw[i][:10]) & set(aw[:10]))
-            if s > bs:
-                bs, best = s, ai
-        names[i] = (CONCEPT_NAMES_2023[best]
-                    if best is not None and bs >= min_overlap and best in CONCEPT_NAMES_2023
-                    else _kw_label(kw[i]))
+def curate(kw):
+    """Map a concept's top keywords to a stable topic name via THEME_RULES, so the
+    same topic carries the same label across evaluation years. The score rewards
+    theme keywords that appear high in the concept's keyword list; a concept that
+    matches no theme falls back to a two-keyword label."""
+    best, best_score = None, 0.0
+    for name, sig in THEME_SETS:
+        s = sum((10 - r) for r, w in enumerate(kw[:10]) if w in sig)
+        if s > best_score:
+            best_score, best = s, name
+    return best if best else _kw_label(kw)
+
+
+def build_labels(year, kw):
+    """Curated topic name per concept (THEME_RULES). Duplicated names within a
+    year are disambiguated by a leading keyword."""
+    names = {i: curate(kw[i]) for i in range(N_CONCEPTS)}
     seen = {}
     for i in range(N_CONCEPTS):
         seen.setdefault(names[i], []).append(i)
@@ -258,13 +286,12 @@ def build_labels(year, kw, anchor_kw, min_overlap=2):
 
 
 def load_concepts(year):
-    """Assemble concept diagnostics + consistent labels for a training year.
-    Labels are anchored to the 2023 curated names so they stay comparable across
-    years (build_labels); 2023 itself uses the curated names directly."""
+    """Assemble concept diagnostics + consistent labels for an evaluation vintage.
+    Labels come from THEME_RULES (build_labels), so the same topic carries the same
+    name across years; the raw top keywords remain available for inspection."""
     daily, corr, share = concept_stats(year)
     kw, ex = concept_text(year)
-    anchor_kw, _ = concept_text(DEFAULT_CONCEPT_YEAR)
-    label = build_labels(year, kw, anchor_kw)
+    label = build_labels(year, kw)
     return {"daily": daily, "corr": corr, "share": share,
             "label": label, "keywords": kw, "examples": ex}
 
@@ -577,7 +604,7 @@ st.markdown(
     "An independent, model-free cross-check on the SCOUT reading above. These seven "
     "a-priori household-money worries are scored directly with the frozen encoder "
     "(no forecasting objective), so agreement with SCOUT's learned concepts is "
-    "corroboration")
+    "corroboration.")
 
 mix_now = {t: row_asof[f"{t}_mix"] for t in THEMES}
 order_t = sorted(THEMES, key=lambda t: -mix_now[t])
